@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools >= 77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "site-generator"
+version = "0.0.1"
+description = "Static site generator for cpp.social"
+requires-python = ">=3.13"
+dependencies = [
+    "jinja2>=3.1.0",
+    "markdown>=3.7",
+    "minify-html>=0.16",
+    "pydantic>=2.0.0",
+    "pyyaml>=6.0",
+    "rcssmin>=1.2",
+    "rjsmin>=1.2",
+]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+]
+license = "MIT"
+
+[project.optional-dependencies]
+dev = ["autopep8>=2.0.0", "mypy>=1.0.0"]
+
+[project.urls]
+Homepage = "https://github.com/tsche/cpp.social"
+Issues = "https://github.com/tsche/cpp.social/issues"
+
+[project.scripts]
+site-generator = "site_generator.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["site_generator*"]
+
+[tool.ruff]
+target-version = "py314"
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.autopep8]
+max_line_length = 88
+
+[tool.mypy]
+plugins = ["pydantic.mypy"]
+files = ["src"]
+python_version = "3.14"
