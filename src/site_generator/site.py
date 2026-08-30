@@ -48,6 +48,7 @@ class GeneratedFile:
 class BuildResult:
     rendered: list[GeneratedFile]
     assets: list[GeneratedFile]
+    removed: list[Path]
 
 
 @dataclass
@@ -104,42 +105,74 @@ def build_site(config: SiteConfig) -> BuildResult:
 
     environment = _environment(config, site)
     config.output.mkdir(parents=True, exist_ok=True)
-    assets = _copy_assets(config.assets, config.output, config.minify)
-    assets.extend(
-        _copy_assets(config.browser_data, config.output /
-                     "data", config.minify)
+    assets, removed = _copy_assets(config.assets, config.output, config.minify)
+    browser_assets, browser_removed = _copy_assets(
+        config.browser_data, config.output / "data", config.minify
     )
-    rendered = [
-        _render_manifest(manifest, config, environment) for manifest in manifests
-    ]
-    return BuildResult(rendered, assets)
+    assets.extend(browser_assets)
+    removed.extend(browser_removed)
+    rendered = []
+    for manifest in manifests:
+        if generated := _render_manifest(manifest, config, environment):
+            rendered.append(generated)
+    return BuildResult(rendered, assets, removed)
 
 
-def _copy_assets(assets: Path, output: Path, minify: bool) -> list[GeneratedFile]:
+def _copy_assets(
+    assets: Path, output: Path, minify: bool
+) -> tuple[list[GeneratedFile], list[Path]]:
     if not assets.is_dir():
-        return []
+        return [], []
     copied: list[GeneratedFile] = []
+    removed: list[Path] = []
     for source in assets.iterdir():
         destination = output / source.name
-        if destination.is_dir():
-            shutil.rmtree(destination)
-        elif destination.exists():
+        if source.is_dir() and destination.exists() and not destination.is_dir():
             destination.unlink()
+            removed.append(destination)
+        elif source.is_file() and destination.is_dir():
+            shutil.rmtree(destination)
+            removed.append(destination)
         sources = source.rglob("*") if source.is_dir() else (source,)
+        expected: set[Path] = set()
         for path in sources:
             if not path.is_file():
                 continue
             target = output / path.relative_to(assets)
+            expected.add(target)
             target.parent.mkdir(parents=True, exist_ok=True)
             if minify and path.suffix in {".css", ".html", ".htm", ".js"}:
-                target.write_text(
+                changed = _write_text_if_changed(
+                    target,
                     minify_output(path, path.read_text(encoding="utf-8")),
-                    encoding="utf-8",
                 )
             else:
-                shutil.copy2(path, target)
-            copied.append(GeneratedFile(path, target))
-    return copied
+                changed = _copy_if_changed(path, target)
+            if changed:
+                copied.append(GeneratedFile(path, target))
+        if source.is_dir() and destination.is_dir():
+            for target in sorted(destination.rglob("*"), reverse=True):
+                if target.is_file() and target not in expected:
+                    target.unlink()
+                    removed.append(target)
+                elif target.is_dir() and not any(target.iterdir()):
+                    target.rmdir()
+    return copied, removed
+
+
+def _copy_if_changed(source: Path, destination: Path) -> bool:
+    if destination.is_file() and source.read_bytes() == destination.read_bytes():
+        return False
+    shutil.copy2(source, destination)
+    return True
+
+
+def _write_text_if_changed(destination: Path, value: str) -> bool:
+    encoded = value.encode("utf-8")
+    if destination.is_file() and destination.read_bytes() == encoded:
+        return False
+    destination.write_bytes(encoded)
+    return True
 
 
 def emit_schemas(config: SiteConfig, output: Path | None = None) -> list[Path]:
@@ -161,9 +194,11 @@ def report_build(result: BuildResult) -> None:
             f" -> {_display_path(generated.destination)}",
             flush=True,
         )
+    for removed in result.removed:
+        print(f"Removed  {_display_path(removed)}", flush=True)
     print(
         f"Build complete: {len(result.rendered)} rendered, "
-        f"{len(result.assets)} static files.",
+        f"{len(result.assets)} static files, {len(result.removed)} removed.",
         flush=True,
     )
 
@@ -457,7 +492,7 @@ def _load_yaml(source: Path, stack: tuple[Path, ...] = ()) -> Any:
 
 def _render_manifest(
     manifest: RenderManifest, config: SiteConfig, environment: Environment
-) -> GeneratedFile:
+) -> GeneratedFile | None:
     document = manifest.document
     destination = config.output / manifest.directory / document.pop("_output")
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -468,8 +503,9 @@ def _render_manifest(
         rendered = _format_icalendar(rendered)
     elif config.minify:
         rendered = minify_output(destination, rendered)
-    destination.write_text(rendered, encoding="utf-8")
-    return GeneratedFile(manifest.source, destination)
+    if _write_text_if_changed(destination, rendered):
+        return GeneratedFile(manifest.source, destination)
+    return None
 
 
 @pass_context
