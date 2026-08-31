@@ -430,7 +430,7 @@ def _format_icalendar(rendered: str) -> str:
 def _load_manifest(
     source: Path, config: SiteConfig, schemas: SchemaRegistry
 ) -> RenderManifest:
-    raw = _load_yaml(source)
+    raw = _load_yaml(source, root=config.root)
     if not isinstance(raw, dict):
         raise ContentError(f"{source}: render manifest must be a YAML object")
     schema_reference = raw.pop("$schema", None)
@@ -470,7 +470,12 @@ def _template_suffix(template: str) -> str:
     return suffixes[-1] if suffixes else ""
 
 
-def _load_yaml(source: Path, stack: tuple[Path, ...] = ()) -> Any:
+def _load_yaml(
+    source: Path,
+    stack: tuple[Path, ...] = (),
+    *,
+    root: Path | None = None,
+) -> Any:
     source = source.resolve()
     if source in stack:
         chain = " -> ".join(str(path) for path in (*stack, source))
@@ -481,6 +486,14 @@ def _load_yaml(source: Path, stack: tuple[Path, ...] = ()) -> Any:
     class IncludeLoader(yaml.SafeLoader):
         pass
 
+    def resolve(reference: str, *, directory: bool = False) -> Path:
+        local = source.parent / reference
+        matches = Path.is_dir if directory else Path.is_file
+        if matches(local) or root is None:
+            return local
+        repository = root / reference
+        return repository if matches(repository) else local
+
     def import_(loader: IncludeLoader, node: yaml.Node) -> Any:
         if source.suffix not in {".yaml", ".yml"}:
             raise ContentError(f"{source}: !import only supports YAML files")
@@ -488,18 +501,20 @@ def _load_yaml(source: Path, stack: tuple[Path, ...] = ()) -> Any:
         if not isinstance(reference, str) or not reference:
             raise ContentError(
                 f"{source}: !import path must be a non-empty string")
-        return _load_yaml(source.parent / reference, (*stack, source))
+        return _load_yaml(
+            resolve(reference), (*stack, source), root=root
+        )
 
     def import_list(loader: IncludeLoader, node: yaml.Node) -> list[Any]:
         reference = loader.construct_scalar(node)
-        directory = (source.parent / reference).resolve()
+        directory = resolve(reference, directory=True).resolve()
         if not directory.is_dir():
             raise ContentError(
                 f"{source}: !import-list directory does not exist: {directory}"
             )
         result = []
         for path in sorted(directory.glob("*.yaml")):
-            values = _load_yaml(path, (*stack, source))
+            values = _load_yaml(path, (*stack, source), root=root)
             if not isinstance(values, list):
                 raise ContentError(f"{path}: !import-list files must contain lists")
             result.extend(values)
@@ -507,13 +522,13 @@ def _load_yaml(source: Path, stack: tuple[Path, ...] = ()) -> Any:
 
     def import_map(loader: IncludeLoader, node: yaml.Node) -> dict[str, Any]:
         reference = loader.construct_scalar(node)
-        directory = (source.parent / reference).resolve()
+        directory = resolve(reference, directory=True).resolve()
         if not directory.is_dir():
             raise ContentError(
                 f"{source}: !import-map directory does not exist: {directory}"
             )
         return {
-            path.stem: _load_yaml(path, (*stack, source))
+            path.stem: _load_yaml(path, (*stack, source), root=root)
             for path in sorted(directory.glob("*.yaml"))
         }
 
@@ -522,7 +537,7 @@ def _load_yaml(source: Path, stack: tuple[Path, ...] = ()) -> Any:
         if not isinstance(reference, str) or not reference:
             raise ContentError(
                 f"{source}: !include path must be a non-empty string")
-        return (source.parent / reference).read_text()
+        return resolve(reference).read_text()
 
     IncludeLoader.add_constructor("!import", import_)
     IncludeLoader.add_constructor("!import-list", import_list)

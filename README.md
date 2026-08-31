@@ -16,8 +16,9 @@ body:
 
 `!import` inserts one YAML value. `!import-list` flattens the YAML lists in a
 directory, while `!import-map` maps each YAML filename stem in a directory to its
-value. Paths are relative to the file containing the tag, and included YAML can
-contain nested includes. Inclusion happens before validation.
+value. Paths are first resolved relative to the file containing the tag, then
+relative to the directory containing `site.toml`. Included YAML can contain nested
+includes. Inclusion happens before validation.
 
 Projects can register build plugins in `site.toml`. Each module exposes a
 `build(config)` hook returning `PluginResult`; hooks run after static assets are

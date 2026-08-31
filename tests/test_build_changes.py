@@ -65,6 +65,52 @@ class BuildChangeTests(unittest.TestCase):
                 {"a": [{"id": "a"}], "b": [{"id": "b"}]},
             )
 
+    def test_includes_fall_back_to_repository_root(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            nested = root / "content" / "nested"
+            nested.mkdir(parents=True)
+            (root / "shared.txt").write_text("root text\n", encoding="utf-8")
+            (root / "shared.yaml").write_text("source: root\n", encoding="utf-8")
+            values = root / "values"
+            values.mkdir()
+            (values / "a.yaml").write_text("- id: a\n", encoding="utf-8")
+            source = nested / "page.yaml"
+            source.write_text(
+                "text: !include shared.txt\n"
+                "values: !import shared.yaml\n"
+                "listing: !import-list values\n"
+                "mapping: !import-map values\n",
+                encoding="utf-8",
+            )
+
+            self.assertEqual(
+                _load_yaml(source, root=root),
+                {
+                    "text": "root text\n",
+                    "values": {"source": "root"},
+                    "listing": [{"id": "a"}],
+                    "mapping": {"a": [{"id": "a"}]},
+                },
+            )
+
+    def test_includes_prefer_the_current_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            nested = root / "content" / "nested"
+            nested.mkdir(parents=True)
+            (root / "shared.yaml").write_text("source: root\n", encoding="utf-8")
+            (nested / "shared.yaml").write_text(
+                "source: current\n", encoding="utf-8"
+            )
+            source = nested / "page.yaml"
+            source.write_text("values: !import shared.yaml\n", encoding="utf-8")
+
+            self.assertEqual(
+                _load_yaml(source, root=root),
+                {"values": {"source": "current"}},
+            )
+
     def test_text_comparison_preserves_crlf_output(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             destination = Path(temporary) / "calendar.ics"
