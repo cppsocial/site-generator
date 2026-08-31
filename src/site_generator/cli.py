@@ -13,7 +13,7 @@ def main() -> None:
     parser.add_argument("--schemas", type=Path)
     parser.add_argument("--templates", type=Path)
     parser.add_argument("--assets", type=Path)
-    parser.add_argument("--browser-data", type=Path)
+    parser.add_argument("--data", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--schema-output", type=Path)
     parser.add_argument("--minify", action=argparse.BooleanOptionalAction)
@@ -34,14 +34,18 @@ def main() -> None:
             "schemas": args.schemas,
             "templates": args.templates,
             "assets": args.assets,
-            "browser_data": args.browser_data,
+            "data": args.data,
             "output": args.output,
             "schema_output": args.schema_output,
             "minify": args.minify,
         },
     )
     if args.command == "build":
-        report_build(build_site(config))
+        report_build(
+            build_site(
+                config, progress=lambda message: print(message, flush=True)
+            )
+        )
     elif args.command == "develop":
         develop(
             config,

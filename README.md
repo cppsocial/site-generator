@@ -14,9 +14,19 @@ body:
   - !import resources.yaml
 ```
 
-`!import` inserts a mapping, while `!import-list` inserts a sequence. Their paths are
-relative to the file containing the tag, and included YAML can contain nested includes.
-Inclusion happens before the assembled value is validated.
+`!import` inserts one YAML value. `!import-list` flattens the YAML lists in a
+directory, while `!import-map` maps each YAML filename stem in a directory to its
+value. Paths are relative to the file containing the tag, and included YAML can
+contain nested includes. Inclusion happens before validation.
+
+Projects can register build plugins in `site.toml`. Each module exposes a
+`build(config)` hook returning `PluginResult`; hooks run after static assets are
+copied and can derive build-only artifacts from durable project data.
+
+```toml
+[site]
+plugins = ["site_plugins.search"]
+```
 
 A schema declares its stable generated path and default template through the public API:
 

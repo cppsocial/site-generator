@@ -30,7 +30,9 @@ def develop(
 ) -> None:
     """Build, serve, and rebuild the site when source files change."""
     print("Initial build...", flush=True)
-    report_build(build_site(config))
+    report_build(
+        build_site(config, progress=lambda message: print(message, flush=True))
+    )
 
     def handler(*args: object, **kwargs: object) -> DevelopmentHandler:
         return DevelopmentHandler(*args, directory=str(config.output), **kwargs)
@@ -46,7 +48,8 @@ def develop(
         config.schemas,
         config.templates,
         config.assets,
-        config.browser_data,
+        config.data,
+        *(config.root / name.split(".", 1)[0] for name in config.plugins),
     )
     watcher = InotifyWatcher(watched, (config_path,))
     print("Watch roots:", flush=True)
@@ -63,7 +66,9 @@ def develop(
             _report_changes(changed)
             print("Rebuilding...", flush=True)
             try:
-                result = build_site(config)
+                result = build_site(
+                    config, progress=lambda message: print(message, flush=True)
+                )
             except Exception:
                 traceback.print_exc(file=sys.stderr)
                 print(

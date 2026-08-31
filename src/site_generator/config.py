@@ -1,20 +1,22 @@
 import tomllib
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class SiteConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    root: Path = Path(".")
     content: Path = Path("content")
     schemas: Path = Path("schemas")
     templates: Path = Path("templates")
     assets: Path = Path("assets")
-    browser_data: Path = Path("data/web")
+    data: Path = Path("data")
     output: Path = Path("build")
     schema_output: Path = Path("schemas")
     minify: bool = False
+    plugins: list[str] = Field(default_factory=list)
 
 
 def load_config(path: Path, overrides: dict[str, Path | bool | None]) -> SiteConfig:
@@ -24,12 +26,13 @@ def load_config(path: Path, overrides: dict[str, Path | bool | None]) -> SiteCon
     config = SiteConfig.model_validate(values.get("site", values))
     base = path.parent.resolve()
     resolved = config.model_dump()
+    resolved["root"] = base
     for name in (
         "content",
         "schemas",
         "templates",
         "assets",
-        "browser_data",
+        "data",
         "output",
         "schema_output",
     ):

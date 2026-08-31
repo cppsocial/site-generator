@@ -1,4 +1,5 @@
 import shutil
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path, PurePath
@@ -20,6 +21,7 @@ from pydantic import ValidationError
 
 from .config import SiteConfig
 from .minify import minify_output
+from .plugins import run_build_plugins
 from .schemas import SchemaError, SchemaRegistry, load_schemas
 
 
@@ -58,7 +60,10 @@ class RenderManifest:
     document: ContentNode
 
 
-def build_site(config: SiteConfig) -> BuildResult:
+def build_site(
+    config: SiteConfig, *, progress: Callable[[str], None] | None = None
+) -> BuildResult:
+    _report_progress(progress, "Loading content...")
     schemas = load_schemas(config.schemas)
     manifests = [
         _load_manifest(source, config, schemas)
@@ -105,17 +110,28 @@ def build_site(config: SiteConfig) -> BuildResult:
 
     environment = _environment(config, site)
     config.output.mkdir(parents=True, exist_ok=True)
+    _report_progress(progress, "Copying static files...")
     assets, removed = _copy_assets(config.assets, config.output, config.minify)
-    browser_assets, browser_removed = _copy_assets(
-        config.browser_data, config.output / "data", config.minify
+    plugin_result = run_build_plugins(
+        config,
+        on_plugin=lambda name: _report_progress(
+            progress, f"Running build plugin {name}..."
+        ),
     )
-    assets.extend(browser_assets)
-    removed.extend(browser_removed)
+    assets.extend(plugin_result.generated)
+    removed.extend(plugin_result.removed)
+    _report_progress(progress, f"Rendering {len(manifests)} pages...")
     rendered = []
     for manifest in manifests:
-        if generated := _render_manifest(manifest, config, environment):
-            rendered.append(generated)
+        rendered.append(_render_manifest(manifest, config, environment))
     return BuildResult(rendered, assets, removed)
+
+
+def _report_progress(
+    progress: Callable[[str], None] | None, message: str
+) -> None:
+    if progress is not None:
+        progress(message)
 
 
 def _copy_assets(
@@ -474,6 +490,33 @@ def _load_yaml(source: Path, stack: tuple[Path, ...] = ()) -> Any:
                 f"{source}: !import path must be a non-empty string")
         return _load_yaml(source.parent / reference, (*stack, source))
 
+    def import_list(loader: IncludeLoader, node: yaml.Node) -> list[Any]:
+        reference = loader.construct_scalar(node)
+        directory = (source.parent / reference).resolve()
+        if not directory.is_dir():
+            raise ContentError(
+                f"{source}: !import-list directory does not exist: {directory}"
+            )
+        result = []
+        for path in sorted(directory.glob("*.yaml")):
+            values = _load_yaml(path, (*stack, source))
+            if not isinstance(values, list):
+                raise ContentError(f"{path}: !import-list files must contain lists")
+            result.extend(values)
+        return result
+
+    def import_map(loader: IncludeLoader, node: yaml.Node) -> dict[str, Any]:
+        reference = loader.construct_scalar(node)
+        directory = (source.parent / reference).resolve()
+        if not directory.is_dir():
+            raise ContentError(
+                f"{source}: !import-map directory does not exist: {directory}"
+            )
+        return {
+            path.stem: _load_yaml(path, (*stack, source))
+            for path in sorted(directory.glob("*.yaml"))
+        }
+
     def include(loader: IncludeLoader, node: yaml.Node) -> Any:
         reference = loader.construct_scalar(node)
         if not isinstance(reference, str) or not reference:
@@ -482,7 +525,8 @@ def _load_yaml(source: Path, stack: tuple[Path, ...] = ()) -> Any:
         return (source.parent / reference).read_text()
 
     IncludeLoader.add_constructor("!import", import_)
-    IncludeLoader.add_constructor("!import-list", import_)
+    IncludeLoader.add_constructor("!import-list", import_list)
+    IncludeLoader.add_constructor("!import-map", import_map)
     IncludeLoader.add_constructor("!include", include)
     try:
         return yaml.load(source.read_text(encoding="utf-8"), Loader=IncludeLoader)
@@ -492,7 +536,7 @@ def _load_yaml(source: Path, stack: tuple[Path, ...] = ()) -> Any:
 
 def _render_manifest(
     manifest: RenderManifest, config: SiteConfig, environment: Environment
-) -> GeneratedFile | None:
+) -> GeneratedFile:
     document = manifest.document
     destination = config.output / manifest.directory / document.pop("_output")
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -503,9 +547,8 @@ def _render_manifest(
         rendered = _format_icalendar(rendered)
     elif config.minify:
         rendered = minify_output(destination, rendered)
-    if _write_text_if_changed(destination, rendered):
-        return GeneratedFile(manifest.source, destination)
-    return None
+    _write_text_if_changed(destination, rendered)
+    return GeneratedFile(manifest.source, destination)
 
 
 @pass_context
