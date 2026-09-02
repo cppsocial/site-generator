@@ -1,4 +1,5 @@
 import base64
+import brotli
 import hashlib
 import json
 import os
@@ -15,7 +16,7 @@ TARGET_CHUNK_BYTES = 128 * 1024
 TARGET_ROUTE_BYTES = 8 * 1024
 TARGET_ROUTE_BUNDLE_BYTES = 32 * 1024
 MIN_QUERY_LENGTH = 2
-SEARCH_FIELDS = ("title", "content", "source", "tags")
+SEARCH_FIELDS = ("title", "content", "source", "tags", "metadata")
 TOKEN_PATTERN = re.compile(r"[\w+#.-]+", re.UNICODE)
 
 
@@ -43,7 +44,10 @@ def update_browser_collection(
     desired = _normalize_records(records)
     previous, old_files = _read_collection(directory)
     previous_epoch = previous.get("epoch", 0)
-    if compact:
+    rebuild = compact or (
+        bool(previous) and previous.get("chunk_strategy") != "balanced-v1"
+    )
+    if rebuild:
         previous = {}
     state, _, _ = _materialize(previous, directory)
     revision = int(previous.get("revision", 0))
@@ -85,7 +89,7 @@ def update_browser_collection(
         "collection": collection,
         "epoch": (
             previous_epoch + 1
-            if compact and previous_epoch
+            if rebuild and previous_epoch
             else previous.get("epoch", 1)
             if previous.get("version") == FORMAT_VERSION
             else 1
@@ -94,6 +98,7 @@ def update_browser_collection(
         "count": len(current_state),
         "operation_count": sum(len(chunk["operations"]) for chunk in chunks),
         "chunk_target_bytes": chunk_bytes,
+        "chunk_strategy": "balanced-v1",
         "min_query_length": MIN_QUERY_LENGTH,
         "route_fields": list(fields),
         "fields": [
@@ -111,7 +116,9 @@ def update_browser_collection(
         "sync_chunks": [chunk["id"] for chunk in chunk_descriptors],
         "routes": route_descriptors,
     }
-    files = {**chunk_files, **route_files, "index.json": _json(manifest)}
+    files = _with_brotli(
+        {**chunk_files, **route_files, "index.json": _json(manifest)}
+    )
 
     changed = old_files != files
     if not changed or check:
@@ -120,7 +127,7 @@ def update_browser_collection(
     for name, text in files.items():
         _replace(directory / name, text)
     for name in old_files.keys() - files.keys():
-        (directory / name).unlink()
+        (directory / name).unlink(missing_ok=True)
     return True
 
 
@@ -169,11 +176,8 @@ def update_keyed_collection(
         "buckets": descriptors,
     }
     files["index.json"] = _json(manifest)
-    old_files = {
-        path.name: path.read_text(encoding="utf-8")
-        for path in directory.glob("*.json")
-        if path.is_file()
-    }
+    files = _with_brotli(files)
+    old_files = _directory_files(directory)
     changed = old_files != files
     if not changed or check:
         return changed
@@ -181,7 +185,7 @@ def update_keyed_collection(
     for name, text in files.items():
         _replace(directory / name, text)
     for name in old_files.keys() - files.keys():
-        (directory / name).unlink()
+        (directory / name).unlink(missing_ok=True)
     return True
 
 
@@ -210,13 +214,9 @@ def _normalize_records(
 
 
 def _read_collection(directory: Path) -> tuple[dict[str, Any], dict[str, str]]:
-    files = {
-        path.name: path.read_text(encoding="utf-8")
-        for path in directory.glob("*.json")
-        if path.is_file()
-    }
+    files = _directory_files(directory)
     try:
-        manifest = json.loads(files.get("index.json", "{}"))
+        manifest = json.loads(files.get("index.json", b"{}"))
     except json.JSONDecodeError:
         manifest = {}
     if manifest.get("version") != FORMAT_VERSION:
@@ -264,11 +264,49 @@ def _append_chunks(
         pending = list(current["operations"]) + pending
     elif chunks:
         return chunks
-    while pending:
-        take = _fit_count(pending, chunk_bytes)
-        chunks.append({"operations": pending[:take]})
-        pending = pending[take:]
+    chunks.extend(_balanced_chunks(pending, chunk_bytes))
     return chunks
+
+
+def _balanced_chunks(
+    operations: list[dict[str, Any]], limit: int
+) -> list[dict[str, Any]]:
+    """Split whole records into bounded, approximately equal-sized chunks."""
+    if not operations:
+        return []
+    greedy: list[list[dict[str, Any]]] = []
+    pending = operations
+    while pending:
+        take = _fit_count(pending, limit)
+        greedy.append(pending[:take])
+        pending = pending[take:]
+    count = len(greedy)
+    if count == 1:
+        return [{"operations": operations}]
+
+    result: list[dict[str, Any]] = []
+    offset = 0
+    for index in range(count):
+        remaining_chunks = count - index
+        remaining = operations[offset:]
+        if remaining_chunks == 1:
+            take = len(remaining)
+        else:
+            maximum = min(
+                _fit_count(remaining, limit),
+                len(remaining) - (remaining_chunks - 1),
+            )
+            target = len(_json({"operations": remaining}).encode()) / remaining_chunks
+            take = min(
+                range(1, maximum + 1),
+                key=lambda value: abs(
+                    len(_json({"operations": remaining[:value]}).encode())
+                    - target
+                ),
+            )
+        result.append({"operations": remaining[:take]})
+        offset += take
+    return result
 
 
 def _fit_count(operations: list[dict[str, Any]], limit: int) -> int:
@@ -553,10 +591,35 @@ def _json(value: Any) -> str:
     )
 
 
-def _replace(path: Path, text: str) -> None:
+def _directory_files(directory: Path) -> dict[str, str | bytes]:
+    result: dict[str, str | bytes] = {}
+    for path in directory.iterdir() if directory.is_dir() else []:
+        if not path.is_file() or not (path.name.endswith(".json") or path.name.endswith(".br")):
+            continue
+        result[path.name] = (
+            path.read_bytes() if path.name.endswith(".br") else path.read_text(encoding="utf-8")
+        )
+    return result
+
+
+def _with_brotli(files: dict[str, str]) -> dict[str, str | bytes]:
+    """Add deterministic precompressed variants for static hosting."""
+    result: dict[str, str | bytes] = dict(files)
+    for name, text in files.items():
+        result[f"{name}.br"] = brotli.compress(
+            text.encode(), mode=brotli.MODE_TEXT, quality=11
+        )
+    return result
+
+
+def _replace(path: Path, text: str | bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    binary = isinstance(text, bytes)
     with tempfile.NamedTemporaryFile(
-        "w", encoding="utf-8", dir=path.parent, delete=False
+        "wb" if binary else "w",
+        encoding=None if binary else "utf-8",
+        dir=path.parent,
+        delete=False,
     ) as file:
         file.write(text)
         temporary = Path(file.name)

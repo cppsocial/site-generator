@@ -28,7 +28,7 @@ class SchemaRegistry:
         matches = [
             definition
             for identifier, definition in self.definitions.items()
-            if path.parts[-len(PurePosixPath(identifier).parts) :]
+            if path.parts[-len(PurePosixPath(identifier).parts):]
             == PurePosixPath(identifier).parts
         ]
         if len(matches) == 1:

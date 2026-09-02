@@ -31,7 +31,11 @@ def develop(
     """Build, serve, and rebuild the site when source files change."""
     print("Initial build...", flush=True)
     report_build(
-        build_site(config, progress=lambda message: print(message, flush=True))
+        build_site(
+            config,
+            development=True,
+            progress=lambda message: print(message, flush=True),
+        )
     )
 
     def handler(*args: object, **kwargs: object) -> DevelopmentHandler:
@@ -49,11 +53,13 @@ def develop(
         config.templates,
         config.assets,
         config.data,
+        *((config.frontend.source,) if config.frontend else ()),
         *(config.root / name.split(".", 1)[0] for name in config.plugins),
     )
-    watcher = InotifyWatcher(watched, (config_path,))
+    frontend_files = tuple(config.frontend.watch) if config.frontend else ()
+    watcher = InotifyWatcher(watched, (config_path, *frontend_files))
     print("Watch roots:", flush=True)
-    for root in (*watched, config_path):
+    for root in (*watched, config_path, *frontend_files):
         state = "present" if root.exists() else "missing"
         print(f"  {root.resolve()} ({state})", flush=True)
     print(
@@ -67,7 +73,9 @@ def develop(
             print("Rebuilding...", flush=True)
             try:
                 result = build_site(
-                    config, progress=lambda message: print(message, flush=True)
+                    config,
+                    development=True,
+                    progress=lambda message: print(message, flush=True),
                 )
             except Exception:
                 traceback.print_exc(file=sys.stderr)

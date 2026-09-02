@@ -101,7 +101,7 @@ def _strip_single_paragraph(value: str) -> str:
         return value
     start = value.find(">")
     end = value.rfind("</p>")
-    return value[start + 1 : end] if start >= 0 and end >= start else value
+    return value[start + 1: end] if start >= 0 and end >= start else value
 
 
 def _plain_text(value: str) -> str:

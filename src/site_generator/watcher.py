@@ -85,7 +85,7 @@ class InotifyWatcher:
         while offset < len(data):
             wd, mask, _cookie, length = _EVENT.unpack_from(data, offset)
             offset += _EVENT.size
-            name = data[offset : offset + length].split(b"\0", 1)[0]
+            name = data[offset: offset + length].split(b"\0", 1)[0]
             offset += length
             directory = self._directories.get(wd)
             if directory is None:

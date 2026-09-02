@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -20,8 +22,9 @@ from markupsafe import Markup, escape
 from pydantic import ValidationError
 
 from .config import SiteConfig
+from .frontend import build_frontend
 from .minify import minify_output
-from .plugins import run_build_plugins
+from .plugins import PluginFile, run_build_plugins
 from .schemas import SchemaError, SchemaRegistry, load_schemas
 
 
@@ -36,7 +39,7 @@ class ContentNode(dict[str, Any]):
         except KeyError as error:
             raise AttributeError(name) from error
 
-    def order_by(self, field: str) -> list['ContentNode']:
+    def order_by(self, field: str) -> list[ContentNode]:
         return sorted(self.values(), key=lambda item: item.get(field, ""))
 
 
@@ -50,6 +53,7 @@ class GeneratedFile:
 class BuildResult:
     rendered: list[GeneratedFile]
     assets: list[GeneratedFile]
+    frontend: list[PluginFile]
     removed: list[Path]
 
 
@@ -61,7 +65,10 @@ class RenderManifest:
 
 
 def build_site(
-    config: SiteConfig, *, progress: Callable[[str], None] | None = None
+    config: SiteConfig,
+    *,
+    development: bool = False,
+    progress: Callable[[str], None] | None = None,
 ) -> BuildResult:
     _report_progress(progress, "Loading content...")
     schemas = load_schemas(config.schemas)
@@ -112,6 +119,13 @@ def build_site(
     config.output.mkdir(parents=True, exist_ok=True)
     _report_progress(progress, "Copying static files...")
     assets, removed = _copy_assets(config.assets, config.output, config.minify)
+    frontend_assets: list[PluginFile] = []
+    if config.frontend is not None:
+        _report_progress(progress, "Building frontend...")
+        frontend_assets, frontend_removed = build_frontend(
+            config, development=development
+        )
+        removed.extend(frontend_removed)
     plugin_result = run_build_plugins(
         config,
         on_plugin=lambda name: _report_progress(
@@ -124,7 +138,7 @@ def build_site(
     rendered = []
     for manifest in manifests:
         rendered.append(_render_manifest(manifest, config, environment))
-    return BuildResult(rendered, assets, removed)
+    return BuildResult(rendered, assets, frontend_assets, removed)
 
 
 def _report_progress(
@@ -210,11 +224,18 @@ def report_build(result: BuildResult) -> None:
             f" -> {_display_path(generated.destination)}",
             flush=True,
         )
+    for generated in result.frontend:
+        print(
+            f"Built    {_display_path(generated.source)}"
+            f" -> {_display_path(generated.destination)}",
+            flush=True,
+        )
     for removed in result.removed:
         print(f"Removed  {_display_path(removed)}", flush=True)
     print(
         f"Build complete: {len(result.rendered)} rendered, "
-        f"{len(result.assets)} static files, {len(result.removed)} removed.",
+        f"{len(result.assets)} static files, "
+        f"{len(result.frontend)} frontend files, {len(result.removed)} removed.",
         flush=True,
     )
 

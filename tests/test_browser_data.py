@@ -1,4 +1,5 @@
 import base64
+import brotli
 import json
 import tempfile
 import unittest
@@ -74,7 +75,7 @@ def decode_route_terms(value: str) -> list[str]:
     while offset < len(data):
         shared = varint()
         suffix_length = varint()
-        term = previous[:shared] + data[offset : offset + suffix_length]
+        term = previous[:shared] + data[offset: offset + suffix_length]
         offset += suffix_length
         posting_length = varint()
         offset += posting_length
@@ -128,6 +129,11 @@ class BrowserCollectionTests(unittest.TestCase):
                 self.assertTrue(text.startswith('{"operations":['))
                 self.assertNotIn("\n  ", text)
                 self.assertNotIn('"chunks":', text)
+                compressed = (directory / f'{chunk["file"]}.br').read_bytes()
+                self.assertEqual(brotli.decompress(compressed), text.encode())
+
+            sizes = [chunk["bytes"] for chunk in index["chunks"]]
+            self.assertLessEqual(max(sizes) - min(sizes), max(sizes) * 0.35)
 
     def test_update_and_delete_append_ordered_operations(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -165,7 +171,7 @@ class BrowserCollectionTests(unittest.TestCase):
             ]
             self.assertEqual(len(tombstones), 1)
             self.assertNotIn("_deleted", state["item-5"])
-            changed_operations = operations[old["operation_count"] :]
+            changed_operations = operations[old["operation_count"]:]
             self.assertEqual(len(changed_operations), 3)
             self.assertEqual(new["revision"], old["revision"] + 1)
             self.assertTrue(

@@ -1,3 +1,4 @@
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -5,6 +6,8 @@ from types import SimpleNamespace
 
 from jinja2 import DictLoader, Environment
 
+from site_generator.config import FrontendConfig, SiteConfig
+from site_generator.frontend import build_frontend
 from site_generator.site import (
     GeneratedFile,
     RenderManifest,
@@ -16,6 +19,67 @@ from site_generator.site import (
 
 
 class BuildChangeTests(unittest.TestCase):
+    def test_frontend_artifacts_cannot_escape_the_output(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "frontend"
+            source.mkdir()
+            config = SiteConfig(
+                root=root,
+                output=root / "build",
+                frontend=FrontendConfig(
+                    source=source,
+                    command=[sys.executable, "-c", "pass"],
+                    artifacts=[Path("../outside")],
+                ),
+            )
+            with self.assertRaisesRegex(ValueError, "remain within"):
+                build_frontend(config)
+
+    def test_frontend_build_expands_paths_and_reports_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "frontend"
+            source.mkdir()
+            script = source / "build.py"
+            script.write_text(
+                "import pathlib, sys\n"
+                "path = pathlib.Path(sys.argv[1]) / 'static' / 'app.js'\n"
+                "path.parent.mkdir(parents=True, exist_ok=True)\n"
+                "path.write_text(sys.argv[2] + '\\n')\n",
+                encoding="utf-8",
+            )
+            config = SiteConfig(
+                root=root,
+                output=root / "build",
+                frontend=FrontendConfig(
+                    source=source,
+                    command=[
+                        sys.executable,
+                        str(script),
+                        "{output}",
+                        "{mode}",
+                    ],
+                    artifacts=[Path("static")],
+                ),
+            )
+
+            generated, removed = build_frontend(config)
+            self.assertEqual(
+                [item.destination.relative_to(config.output) for item in generated],
+                [Path("static/app.js")],
+            )
+            self.assertEqual(removed, [])
+            generated, removed = build_frontend(config)
+            self.assertEqual(generated, [])
+            self.assertEqual(removed, [])
+            generated, removed = build_frontend(config, development=True)
+            self.assertEqual(len(generated), 1)
+            self.assertEqual(
+                generated[0].destination.read_text(encoding="utf-8"),
+                "development\n",
+            )
+
     def test_unchanged_render_is_reported_without_rewriting_output(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

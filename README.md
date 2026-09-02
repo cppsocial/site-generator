@@ -29,6 +29,20 @@ copied and can derive build-only artifacts from durable project data.
 plugins = ["site_plugins.search"]
 ```
 
+Frontend compilation is a first-class build phase. Commands run without a shell
+from the project root, after static assets are copied and before data plugins run.
+The `{root}`, `{source}`, and `{output}` placeholders expand to absolute paths.
+The development server watches the frontend source and any additional files.
+
+```toml
+[site.frontend]
+source = "frontend"
+output = "."
+command = ["npm", "run", "build:frontend", "--", "--outdir={output}", "--mode={mode}"]
+artifacts = ["assets", "service-worker.js"]
+watch = ["package.json", "package-lock.json"]
+```
+
 A schema declares its stable generated path and default template through the public API:
 
 ```python
