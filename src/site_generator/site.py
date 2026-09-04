@@ -281,15 +281,23 @@ def _card_icon(value: object, override: object = "") -> str:
 
 
 def _favicon_url(value: object, size: int = 128) -> str:
-    """Return the legacy shared favicon URL for callers that need it."""
+    """Return a favicon-service URL that responds 404 when no icon exists."""
     if not isinstance(value, str):
         return ""
     parsed = urlsplit(value)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         return ""
     origin = f"{parsed.scheme}://{parsed.netloc}"
-    query = urlencode({"domain_url": origin, "sz": max(16, min(size, 256))})
-    return f"https://www.google.com/s2/favicons?{query}"
+    query = urlencode(
+        {
+            "client": "chrome",
+            "drop_404_icon": "true",
+            "size": max(16, min(size, 256)),
+            "fallback_opts": "TYPE,SIZE",
+            "url": origin,
+        }
+    )
+    return f"https://t0.gstatic.com/faviconV2?{query}"
 
 
 def _keep_cpp(value: object) -> Markup:
